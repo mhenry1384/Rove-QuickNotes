@@ -144,6 +144,94 @@ button, input, textarea { font: inherit; color: inherit; }
   padding-right: max(16px, env(safe-area-inset-right));
   padding-bottom: max(32px, env(safe-area-inset-bottom));
 }
+/* ---------- tabs ---------- */
+[data-tab-color="amber"] { --tab: #d97706; }
+[data-tab-color="blue"] { --tab: #2563eb; }
+[data-tab-color="green"] { --tab: #16a34a; }
+[data-tab-color="purple"] { --tab: #9333ea; }
+[data-tab-color="red"] { --tab: #dc2626; }
+[data-tab-color="teal"] { --tab: #0d9488; }
+[data-tab-color="pink"] { --tab: #db2777; }
+[data-tab-color="slate"] { --tab: #64748b; }
+.tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  margin: -4px 0 14px;
+  border-bottom: 1px solid var(--border);
+}
+.tab-list { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; min-width: 0; }
+.tab {
+  flex-shrink: 0;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 7px 14px 6px;
+  min-height: 38px;
+  border: 1px solid color-mix(in srgb, var(--tab) 45%, transparent);
+  border-bottom: none;
+  border-top: 3px solid var(--tab);
+  border-radius: 8px 8px 0 0;
+  background: color-mix(in srgb, var(--tab) 14%, var(--bg));
+  color: var(--text);
+  cursor: pointer;
+}
+.tab:hover { background: color-mix(in srgb, var(--tab) 24%, var(--bg)); }
+.tab[aria-selected="true"] {
+  background: color-mix(in srgb, var(--tab) 32%, var(--surface));
+  font-weight: 650;
+}
+.tab-add {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  margin-bottom: 2px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.tab-add:hover { background: rgba(127, 127, 127, 0.18); color: var(--text); }
+
+/* ---------- pop-up menu ---------- */
+.menu {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  max-width: min(320px, calc(100vw - 8px));
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+}
+.menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  padding: 8px 10px;
+  min-height: 38px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu button:hover, .menu button:focus-visible { background: rgba(127, 127, 127, 0.18); outline: none; }
+.menu button.has-dot::before { content: ""; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--tab); }
+
 .actions { display: flex; gap: 8px; margin-bottom: 16px; }
 .actions input {
   flex: 1;
@@ -368,6 +456,32 @@ button, input, textarea { font: inherit; color: inherit; }
   stroke-linejoin: round;
 }
 .icon-btn svg circle { fill: currentColor; stroke: none; }
+.icon-btn svg circle.ring { fill: none; stroke: currentColor; }
+
+.emoji-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-top: 1px solid rgba(127, 127, 127, 0.25);
+}
+.emoji {
+  height: 36px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 1.3rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+.emoji:hover { background: rgba(127, 127, 127, 0.18); }
+/* Phones and tablets have an emoji keyboard of their own. */
+@media (hover: none), (pointer: coarse) {
+  #ed-emoji, .emoji-panel { display: none !important; }
+}
 #ed-pin[aria-pressed="true"] { color: var(--accent); }
 #ed-pin[aria-pressed="true"] svg { fill: currentColor; }
 .ed-notice { display: flex; align-items: center; gap: 2px; min-width: 0; padding-left: 6px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
@@ -419,5 +533,6 @@ button, input, textarea { font: inherit; color: inherit; }
 /* Signed out: notes are read only, so hide the controls that change them. */
 body.locked #new-note, body.locked #new-list, body.locked #trash-empty, body.locked .card-actions,
 body.locked .add-item, body.locked .clear-checked, body.locked .item-del,
-body.locked #ed-color, body.locked #ed-pin, body.locked #ed-convert, body.locked #ed-delete, body.locked #palette { display: none; }
+body.locked #ed-color, body.locked #ed-pin, body.locked #ed-convert, body.locked #ed-delete, body.locked #palette,
+body.locked #ed-emoji, body.locked #emoji-panel, body.locked #ed-move, body.locked #tab-add { display: none !important; }
 body.locked .card .check { cursor: default; }

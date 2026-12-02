@@ -3,6 +3,9 @@
 A small installable web app (PWA) for quick notes and to-do lists. It syncs between computers and phones through one file in Google Drive.
 
 - Plain notes and checklists. You can turn a note into a checklist and back.
+- Tabs across the top, each with its own notes and lists. Click **+** to add a tab, and click the current tab to rename or delete it (only an empty tab can be deleted). Move a note to another tab with the folder button at the bottom of the note. Search looks in the current tab only.
+- In a plain note, lines starting with `- ` or `* ` are list items: Enter starts the next item, and Enter on an empty item ends the list.
+- On a computer, the smiley button at the bottom of a note inserts an emoji.
 - Each note can have its own background color, and you can pin notes to the top.
 - Tap the box next to a checklist item on the note card to check it off without opening the note.
 - If you paste several lines into a checklist item, each line becomes its own item. `- [ ]`, `- [x]`, `☐` and `☑` markers are recognised.

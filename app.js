@@ -17,6 +17,10 @@
     ['teal', 'Teal'], ['blue', 'Blue'], ['purple', 'Purple'], ['pink', 'Pink'], ['gray', 'Gray'],
   ];
   const COLOR_KEYS = new Set(COLORS.map((c) => c[0]));
+  // Each tab gets the first of these that no other tab is using.
+  const TAB_COLORS = ['amber', 'blue', 'green', 'purple', 'red', 'teal', 'pink', 'slate'];
+  // The default tab. It only gets stored once it's renamed or a second tab is made.
+  const HOME = { id: 'home', name: 'Home', color: 'amber', created: 0, updated: 0 };
 
   // ---------- persistence (localStorage, best effort) ----------
   const store = {
@@ -42,7 +46,7 @@
     history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
   })();
 
-  // A note: {id, type: 'text'|'list', title, text, items: [{id, text, done}], color, pinned,
+  // A note: {id, type: 'text'|'list', title, text, items: [{id, text, done}], color, pinned, tab,
   //          created, updated, trashed?, deleted?}. Timestamps are ms since epoch.
   // `trashed` is when the note was moved to Trash; `deleted` marks a note that is gone for good.
   function normNote(n) {
@@ -58,6 +62,7 @@
         : [],
       color: COLOR_KEYS.has(n.color) ? n.color : 'default',
       pinned: !!n.pinned,
+      tab: typeof n.tab === 'string' && n.tab ? n.tab : HOME.id,
       created: Number(n.created) || 0,
       updated: Number(n.updated) || 0,
     };
@@ -67,8 +72,25 @@
   }
   const normList = (arr) => (Array.isArray(arr) ? arr.map(normNote).filter(Boolean) : []);
 
+  // A tab: {id, name, color, created, updated, deleted?}. Synced and merged like notes.
+  function normTab(t) {
+    if (!t || typeof t.id !== 'string' || !t.id) return null;
+    const out = {
+      id: t.id,
+      name: String(t.name ?? '').trim() || 'Untitled',
+      color: TAB_COLORS.includes(t.color) ? t.color : TAB_COLORS[0],
+      created: Number(t.created) || 0,
+      updated: Number(t.updated) || 0,
+    };
+    if (t.deleted) out.deleted = true;
+    return out;
+  }
+  const normTabs = (arr) => (Array.isArray(arr) ? arr.map(normTab).filter(Boolean) : []);
+
   const state = {
     notes: normList(store.get('notes', [])),
+    tabs: normTabs(store.get('tabs', [])),
+    tab: store.get('tab', HOME.id),                  // the tab being shown (this device only)
     fileId: store.get('fileId', null),
     remoteVersion: store.get('remoteVersion', null), // Drive's version number of the file as last seen
     dirty: store.get('dirty', false),                // local changes not yet saved to Drive
@@ -83,21 +105,23 @@
   const els = {
     status: $('#status'), signinBtn: $('#signin-btn'), actions: $('#actions'), search: $('#search'),
     newNote: $('#new-note'), newList: $('#new-list'), trashBtn: $('#trash-btn'),
+    tabs: $('#tabs'), tabList: $('#tab-list'), tabAdd: $('#tab-add'),
     trashBar: $('#trash-bar'), trashBack: $('#trash-back'), trashEmpty: $('#trash-empty'), trashNote: $('#trash-note'),
     pinnedSec: $('#pinned-sec'), pinned: $('#pinned'), othersHead: $('#others-head'), others: $('#others'),
     empty: $('#empty'),
     dlg: $('#editor'), title: $('#ed-title'), text: $('#ed-text'), items: $('#ed-items'),
     palette: $('#palette'), colorBtn: $('#ed-color'), pinBtn: $('#ed-pin'), convertBtn: $('#ed-convert'),
+    emojiBtn: $('#ed-emoji'), emojiPanel: $('#emoji-panel'), moveBtn: $('#ed-move'),
     copyBtn: $('#ed-copy'), deleteBtn: $('#ed-delete'), doneBtn: $('#ed-done'), edTime: $('#ed-time'),
     notice: $('#ed-notice'), noticeMsg: $('#ed-notice-msg'), noticeBtn: $('#ed-notice-btn'),
     toast: $('#toast'), toastMsg: $('#toast-msg'), toastBtn: $('#toast-btn'),
   };
 
-  const saveLocal = () => store.set('notes', state.notes);
+  const saveLocal = () => { store.set('notes', state.notes); store.set('tabs', state.tabs); };
   const byId = (id) => state.notes.find((n) => n.id === id);
 
-  // Record a local change to a note. The timestamp is always newer than the note's
-  // previous one, so the edit wins a merge even if another device's clock runs ahead.
+  // Record a local change to a note or tab. The timestamp is always newer than the previous
+  // one, so the edit wins a merge even if another device's clock runs ahead.
   function touch(n) {
     n.updated = Math.max(Date.now(), n.updated + 1);
     if (ed.id === n.id) { ed.knownUpdated = n.updated; els.edTime.textContent = 'Edited just now'; }
@@ -158,14 +182,15 @@
   const canonical = (notes) => JSON.stringify(notes);
 
   function parseFile(text) {
-    if (!text.trim()) return [];
+    if (!text.trim()) return { notes: [], tabs: [] };
     let j;
     try { j = JSON.parse(text); } catch {
       throw new Error(`${FILE_NAME} in Google Drive isn't valid JSON, so it was left alone. Fix or delete it.`);
     }
-    return normList(Array.isArray(j) ? j : j?.notes);
+    return { notes: normList(Array.isArray(j) ? j : j?.notes), tabs: normTabs(j?.tabs) };
   }
-  const serializeFile = (notes) => JSON.stringify({ app: 'QuickNotes', format: 1, notes }, null, 1) + '\n';
+  const serializeFile = (notes, tabs) => JSON.stringify({ app: 'QuickNotes', format: 1, notes, tabs }, null, 1) + '\n';
+  const snapshot = (notes, tabs) => canonical({ notes: merge([], notes), tabs: merge([], tabs) });
 
   // ---------- Google auth ----------
   // Uses Google's redirect sign-in instead of a popup. A token lasts about an hour; to get a
@@ -351,13 +376,13 @@
         } catch { /* only a hint */ }
       }
 
-      const remote = fileId ? parseFile(await (await api(`${API}/files/${fileId}?alt=media`)).text()) : [];
-      const remoteClean = merge([], remote);
-      const merged = merge(state.notes, remote);
-      const before = canonical(merge([], state.notes));
+      const remote = fileId ? parseFile(await (await api(`${API}/files/${fileId}?alt=media`)).text()) : { notes: [], tabs: [] };
+      const merged = merge(state.notes, remote.notes);
+      const mergedTabs = merge(state.tabs, remote.tabs);
+      const before = snapshot(state.notes, state.tabs);
       let pushed = false;
-      if (!fileId || canonical(merged) !== canonical(remoteClean)) {
-        const res = await upload(fileId, serializeFile(merged));
+      if (!fileId || snapshot(merged, mergedTabs) !== snapshot(remote.notes, remote.tabs)) {
+        const res = await upload(fileId, serializeFile(merged, mergedTabs));
         fileId = res.id;
         version = res.version;
         pushed = true;
@@ -365,6 +390,7 @@
 
       // Edits made while we were talking to Drive are newer, so they survive this merge.
       state.notes = merge(state.notes, merged);
+      state.tabs = merge(state.tabs, mergedTabs);
       state.fileId = fileId;
       state.remoteVersion = version;
       if (editSeq === seq) state.dirty = false; else syncAgain = true;
@@ -374,7 +400,7 @@
       store.set('remoteVersion', version);
       store.set('dirty', state.dirty);
 
-      const gotRemote = canonical(merge([], state.notes)) !== before;
+      const gotRemote = snapshot(state.notes, state.tabs) !== before;
       if (pushed) setStatus('Saved to Drive');
       else if (gotRemote) setStatus('Updated from Drive');
       else if (manual) setStatus('Up to date');
@@ -432,11 +458,150 @@
     // Search and the new-note buttons appear once you've signed in on this device.
     const signedOut = CONFIGURED && !signedInOnce() && !tokenValid();
     els.actions.hidden = signedOut || state.view === 'trash';
+    els.tabs.hidden = signedOut || state.view === 'trash';
     els.trashBtn.hidden = signedOut || state.view === 'trash';
     if (need && authMessage) setStatus(authMessage, true);
   }
 
   els.signinBtn.addEventListener('click', () => authRedirect(true));
+
+  // ---------- tabs ----------
+  // Tabs in order. With no tabs stored there is just the default Home tab.
+  function liveTabs() {
+    const l = state.tabs.filter((t) => !t.deleted)
+      .sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return l.length ? l : [{ ...HOME }];
+  }
+  const curTab = () => { const l = liveTabs(); return l.find((t) => t.id === state.tab) || l[0]; };
+  // A note whose tab is gone (e.g. deleted on another device) shows in the first tab.
+  const tabOf = (n) => { const l = liveTabs(); return l.some((t) => t.id === n.tab) ? n.tab : l[0].id; };
+  const notesIn = (tabId) => state.notes.filter((n) => live(n) && tabOf(n) === tabId);
+
+  // The stored copy of a tab, storing the default Home tab first if needed.
+  function storedTab(id) {
+    let t = state.tabs.find((x) => x.id === id);
+    if (!t && id === HOME.id) { t = { ...HOME }; state.tabs.push(t); }
+    if (t) delete t.deleted;
+    return t;
+  }
+
+  function switchTab(id) {
+    state.tab = id;
+    store.set('tab', id);
+    renderTabs();
+    renderGrid();
+  }
+
+  function renderTabs() {
+    const active = curTab();
+    els.tabList.replaceChildren(...liveTabs().map((t) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tab';
+      b.setAttribute('role', 'tab');
+      b.dataset.tab = t.id;
+      b.dataset.tabColor = t.color;
+      b.setAttribute('aria-selected', String(t.id === active.id));
+      b.textContent = t.name;
+      if (t.id === active.id) b.title = 'Click to rename or delete this tab';
+      return b;
+    }));
+    els.search.placeholder = `Search ${active.name}…`;
+    els.search.setAttribute('aria-label', `Search ${active.name}`);
+  }
+
+  function addTab() {
+    if (!canEdit()) return;
+    const name = prompt('Name for the new tab:', '');
+    if (name == null) return;
+    if (!state.tabs.some((t) => !t.deleted)) touch(storedTab(HOME.id)); // keep Home once there are two tabs
+    const used = new Set(liveTabs().map((t) => t.color));
+    const color = TAB_COLORS.find((c) => !used.has(c)) || TAB_COLORS[liveTabs().length % TAB_COLORS.length];
+    const t = { id: uid(), name: name.trim() || 'New tab', color, created: Date.now(), updated: 0 };
+    state.tabs.push(t);
+    touch(t);
+    switchTab(t.id);
+  }
+
+  function renameTab(id) {
+    if (!canEdit()) return;
+    const old = liveTabs().find((t) => t.id === id);
+    const name = prompt('Rename tab:', old?.name || '');
+    if (name == null || !name.trim() || name.trim() === old?.name) return;
+    const t = storedTab(id);
+    t.name = name.trim();
+    touch(t);
+    renderTabs();
+  }
+
+  function deleteTab(id) {
+    if (!canEdit()) return;
+    const t = liveTabs().find((x) => x.id === id);
+    if (!t) return;
+    if (liveTabs().length < 2) { toast("You can't delete the only tab"); return; }
+    const count = notesIn(id).length;
+    if (count) { toast(`Move or delete the ${count} note${count === 1 ? '' : 's'} in “${t.name}” first`); return; }
+    if (!confirm(`Delete the tab “${t.name}”?`)) return;
+    const st = storedTab(id);
+    st.deleted = true;
+    touch(st);
+    switchTab(liveTabs()[0].id);
+  }
+
+  els.tabList.addEventListener('click', (e) => {
+    const b = e.target.closest('.tab');
+    if (!b) return;
+    if (b.dataset.tab !== curTab().id) { switchTab(b.dataset.tab); return; }
+    if (!loggedIn()) return;
+    openMenu(b, [
+      { label: 'Rename', fn: () => renameTab(b.dataset.tab) },
+      { label: 'Delete tab', fn: () => deleteTab(b.dataset.tab) },
+    ]);
+  });
+  els.tabAdd.addEventListener('click', addTab);
+
+  // ---------- small pop-up menu ----------
+  let menuEl = null;
+  let menuAnchor = null;
+  let menuClosed = { anchor: null, at: 0 };
+  function closeMenu() {
+    if (menuEl) menuClosed = { anchor: menuAnchor, at: Date.now() };
+    menuEl?.remove();
+    menuEl = menuAnchor = null;
+  }
+  // entries: [{label, fn, color?}]
+  function openMenu(anchor, entries) {
+    // Clicking the button again closes the menu instead of reopening it.
+    if (menuClosed.anchor === anchor && Date.now() - menuClosed.at < 400) return;
+    closeMenu();
+    menuAnchor = anchor;
+    const m = document.createElement('div');
+    m.className = 'menu';
+    m.setAttribute('role', 'menu');
+    for (const it of entries) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.textContent = it.label;
+      if (it.color) { b.dataset.tabColor = it.color; b.classList.add('has-dot'); }
+      b.addEventListener('click', () => { closeMenu(); it.fn(); });
+      m.append(b);
+    }
+    // Inside the editor the menu has to be in the dialog to show above it.
+    (anchor.closest('dialog') || document.body).append(m);
+    menuEl = m;
+    const a = anchor.getBoundingClientRect();
+    const r = m.getBoundingClientRect();
+    const below = a.bottom + 4 + r.height <= innerHeight;
+    m.style.top = (below ? a.bottom + 4 : Math.max(4, a.top - 4 - r.height)) + 'px';
+    m.style.left = Math.max(4, Math.min(a.left, innerWidth - r.width - 4)) + 'px';
+    m.querySelector('button')?.focus();
+  }
+  document.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
+  document.addEventListener('keydown', (e) => {
+    if (menuEl && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+  }, true);
+  addEventListener('resize', closeMenu);
 
   // ---------- UI: grid of note cards ----------
   function matches(n, terms) {
@@ -450,8 +615,8 @@
     if (state.view === 'trash') { renderTrash(); return; }
     els.trashBar.hidden = true;
     els.trashNote.hidden = true;
-    const all = state.notes.filter(live);
-    const shown = all.filter((n) => matches(n, terms)).sort((a, b) => b.created - a.created);
+    const tab = curTab();
+    const shown = notesIn(tab.id).filter((n) => matches(n, terms)).sort((a, b) => b.created - a.created);
     const pinned = shown.filter((n) => n.pinned);
     const others = shown.filter((n) => !n.pinned);
 
@@ -464,7 +629,7 @@
     if (!shown.length) {
       els.empty.replaceChildren();
       if (terms.length) {
-        els.empty.textContent = 'No notes match your search.';
+        els.empty.textContent = `No notes in ${tab.name} match your search.`;
       } else if (!CONFIGURED) {
         els.empty.innerHTML = '<p>Setup needed: put your Google OAuth client ID in <code>config.js</code>. See README.md.</p>';
       } else if (!signedInOnce() && !tokenValid()) {
@@ -477,7 +642,9 @@
         b.addEventListener('click', () => authRedirect(true));
         els.empty.append(p, b);
       } else {
-        els.empty.textContent = 'No notes yet. Tap + Note or + List to add one.';
+        els.empty.textContent = liveTabs().length > 1
+          ? `No notes in ${tab.name} yet. Tap + Note or + List to add one.`
+          : 'No notes yet. Tap + Note or + List to add one.';
       }
     }
     markClipped();
@@ -685,16 +852,21 @@
     fitViewport();
   }
 
+  // Grows a textarea to fit its text. Measuring briefly collapses it, which would pull the
+  // editor's scroll position up and make the browser jump to the caret, so the scroll is kept.
   function autosize(ta) {
+    const sc = ta.closest('.ed-scroll');
+    const top = sc?.scrollTop;
     ta.style.height = 'auto';
     ta.style.height = ta.scrollHeight + 'px';
+    if (sc && sc.scrollTop !== top) sc.scrollTop = top;
   }
 
   function newNote(type) {
     if (!canEdit()) return;
     const now = Date.now();
     const n = normNote({
-      id: uid(), type, created: now, updated: now,
+      id: uid(), type, tab: curTab().id, created: now, updated: now,
       items: type === 'list' ? [{ id: uid(), text: '', done: false }] : [],
     });
     state.notes.push(n);
@@ -732,9 +904,11 @@
     if (!n) return;
     if (ed.id !== id) ed.showChecked = false; // checked items always start collapsed
     if (ed.id !== id) hideNotice();
+    // Opened from somewhere else (e.g. a toast): show the note's tab behind it.
+    if (state.view === 'notes' && tabOf(n) !== curTab().id) switchTab(tabOf(n));
     ed.id = id;
-    els.palette.hidden = true;
-    els.colorBtn.setAttribute('aria-expanded', 'false');
+    ed.lastField = null;
+    hidePanels();
     renderEditor();
     showLockNotice();
     if (!els.dlg.open) {
@@ -768,6 +942,7 @@
     const pinLabel = n.pinned ? 'Unpin' : 'Pin';
     els.pinBtn.title = pinLabel;
     els.pinBtn.setAttribute('aria-label', pinLabel);
+    els.moveBtn.hidden = liveTabs().length < 2;
     const conv = isList ? 'Convert to plain note' : 'Convert to checklist';
     els.convertBtn.title = conv;
     els.convertBtn.setAttribute('aria-label', conv);
@@ -778,6 +953,7 @@
   // Re-renders the open note after a change arrived from Drive, keeping the cursor where it was.
   function afterRemoteChange() {
     purgeTrash();
+    renderTabs();
     renderGrid();
     if (!ed.id) return;
     const n = cur();
@@ -835,11 +1011,18 @@
   });
   if (history.state?.qnEditor || history.state?.qnTrash) history.replaceState(null, '');
 
-  // Clicking the dimmed area around the dialog closes it.
-  els.dlg.addEventListener('click', (e) => {
-    if (e.target !== els.dlg) return;
+  // Clicking the dimmed area around the dialog closes it. Both the press and the release
+  // must be outside, so dragging a text selection out of the note doesn't close it.
+  const onBackdrop = (e) => {
+    if (e.target !== els.dlg) return false;
     const r = els.dlg.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeEditor();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  let pressedBackdrop = false;
+  els.dlg.addEventListener('pointerdown', (e) => { pressedBackdrop = onBackdrop(e); });
+  els.dlg.addEventListener('click', (e) => {
+    if (pressedBackdrop && onBackdrop(e)) closeEditor();
+    pressedBackdrop = false;
   });
 
   els.title.addEventListener('input', () => {
@@ -862,6 +1045,42 @@
     n.text = els.text.value;
     autosize(els.text);
     touch(n);
+  });
+
+  // Replaces part of a textarea's text as if typed, so Undo still works where the browser
+  // allows it, and fires the usual input event.
+  function replaceText(ta, from, to, str, asTyped = true) {
+    ta.focus();
+    ta.setSelectionRange(from, to);
+    if (asTyped && document.execCommand?.('insertText', false, str)) return;
+    ta.setRangeText(str, from, to, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // Lines starting with "- " or "* " are list items: Enter starts the next one,
+  // and Enter on an empty one ends the list.
+  function continueBullet(asTyped) {
+    const ta = els.text;
+    const s = ta.selectionStart;
+    if (s !== ta.selectionEnd) return false;
+    const v = ta.value;
+    const start = v.lastIndexOf('\n', s - 1) + 1;
+    let end = v.indexOf('\n', s);
+    if (end < 0) end = v.length;
+    const m = v.slice(start, s).match(/^(\s*)([-*])\s+(.*)$/);
+    if (!m) return false;
+    if (!m[3].trim() && !v.slice(s, end).trim()) replaceText(ta, start, end, '', asTyped);
+    else replaceText(ta, s, s, '\n' + m[1] + m[2] + ' ', asTyped);
+    return true;
+  }
+  els.text.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || !loggedIn()) return;
+    if (continueBullet(true)) e.preventDefault();
+  });
+  // Phone keyboards often don't send an Enter keydown, only the new line itself.
+  els.text.addEventListener('beforeinput', (e) => {
+    if (!/^insert(LineBreak|Paragraph)$/.test(e.inputType) || !loggedIn()) return;
+    if (continueBullet(false)) e.preventDefault();
   });
 
   // ---- checklist editing ----
@@ -1106,9 +1325,86 @@
     b.setAttribute('aria-label', label);
     els.palette.append(b);
   }
+  function hidePanels() {
+    els.palette.hidden = els.emojiPanel.hidden = true;
+    els.colorBtn.setAttribute('aria-expanded', 'false');
+    els.emojiBtn.setAttribute('aria-expanded', 'false');
+  }
   els.colorBtn.addEventListener('click', () => {
-    els.palette.hidden = !els.palette.hidden;
-    els.colorBtn.setAttribute('aria-expanded', String(!els.palette.hidden));
+    const show = els.palette.hidden;
+    hidePanels();
+    els.palette.hidden = !show;
+    els.colorBtn.setAttribute('aria-expanded', String(show));
+  });
+
+  // ---- emoji (desktop only; phones have their own emoji keyboard) ----
+  const EMOJI = ('😀 😃 😄 😁 😆 😅 😂 🤣 🙂 😉 😊 😇 🥰 😍 😘 😋 😛 😜 🤪 🤗 🤔 🤨 😐 😑 😶 🙄 😏 😬 😌 😴 ' +
+    '😎 🤓 🥳 😕 😟 🙁 😮 😲 😳 🥺 😢 😭 😱 😤 😡 🤯 🤒 🤢 🤮 🤧 ' +
+    '👍 👎 👌 ✌️ 🤞 👏 🙌 🙏 💪 👋 👉 👈 👆 👇 ✋ 🤝 👀 🧠 ' +
+    '❤️ 🧡 💛 💚 💙 💜 🖤 💔 💯 ✨ ⭐ 🌟 🔥 💥 💡 ⚡ ☀️ 🌙 🌈 ☔ ❄️ 🌸 🌻 🌳 🍀 ' +
+    '✅ ☑️ ✔️ ❌ ❗ ❓ ⚠️ 🚫 ➡️ ⬅️ ⬆️ ⬇️ 🔁 ➕ ➖ 📌 📍 🔔 🔑 🔒 ' +
+    '📅 ⏰ ⏳ 📝 📋 📎 ✏️ 📚 📖 💼 📁 📧 📞 💻 📱 🖨️ 🛒 🎁 🎉 🎂 🏆 🎯 💰 💳 ' +
+    '🏠 🏢 🚗 ✈️ 🚀 🏖️ 🍎 🍌 🍕 🍔 🥗 🍰 ☕ 🍺 🍷 🐶 🐱 🐻 🐼 🦊 🐝 🐞 ⚽ 🏀 🎵 🎮').split(' ');
+  for (const em of EMOJI) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'emoji';
+    b.textContent = em;
+    b.setAttribute('aria-label', em);
+    els.emojiPanel.append(b);
+  }
+  // Remember the field being typed in, so a clicked emoji goes there.
+  els.dlg.addEventListener('focusin', (e) => {
+    const t = e.target;
+    if (t === els.title || t === els.text || t.closest?.('.item-row')) {
+      ed.lastField = t.closest?.('.item-row') ? { item: t.closest('.item-row').dataset.id } : { el: t };
+    }
+  });
+  function emojiTarget() {
+    const n = cur();
+    const f = ed.lastField;
+    if (f?.el) return f.el;
+    const sel = (id) => els.items.querySelector(`.item-row[data-id="${CSS.escape(id)}"] textarea`);
+    if (f?.item && sel(f.item)) return sel(f.item);
+    if (n.type !== 'list') { els.text.setSelectionRange(els.text.value.length, els.text.value.length); return els.text; }
+    const open = n.items.filter((i) => !i.done);
+    const last = open[open.length - 1];
+    const ta = last && sel(last.id);
+    if (ta) ta.setSelectionRange(ta.value.length, ta.value.length);
+    return ta;
+  }
+  // Keep the caret in the note while clicking the emoji button and picker.
+  for (const el of [els.emojiBtn, els.emojiPanel]) el.addEventListener('mousedown', (e) => e.preventDefault());
+  els.emojiBtn.addEventListener('click', () => {
+    const show = els.emojiPanel.hidden;
+    hidePanels();
+    els.emojiPanel.hidden = !show;
+    els.emojiBtn.setAttribute('aria-expanded', String(show));
+  });
+  els.emojiPanel.addEventListener('click', (e) => {
+    const b = e.target.closest('.emoji');
+    if (!b || !cur() || !canEdit()) return;
+    const ta = emojiTarget();
+    if (!ta) return;
+    replaceText(ta, ta.selectionStart, ta.selectionEnd, b.textContent);
+  });
+
+  // ---- move to another tab ----
+  els.moveBtn.addEventListener('click', () => {
+    const n = cur();
+    if (!n || !canEdit()) return;
+    const from = tabOf(n);
+    const others = liveTabs().filter((t) => t.id !== from);
+    openMenu(els.moveBtn, others.map((t) => ({
+      label: t.name,
+      color: t.color,
+      fn: () => {
+        n.tab = t.id;
+        touch(n);
+        renderGrid();
+        showNotice(`Moved to ${t.name}`, () => { n.tab = from; touch(n); renderGrid(); });
+      },
+    })));
   });
   els.palette.addEventListener('click', (e) => {
     const s = e.target.closest('.swatch');
@@ -1269,7 +1565,7 @@
     let n = state.notes.filter(isToDo).sort((a, b) => b.updated - a.updated)[0];
     if (!n) {
       const now = Date.now();
-      n = normNote({ id: uid(), type: 'list', title: 'To do', created: now, updated: now, items: [] });
+      n = normNote({ id: uid(), type: 'list', title: 'To do', tab: curTab().id, created: now, updated: now, items: [] });
       state.notes.push(n);
     }
     if (n.type === 'list') {
@@ -1342,9 +1638,10 @@
 
   // Another tab or window of the app on this device saved notes: pick them up.
   window.addEventListener('storage', (e) => {
-    if (e.key !== 'qn.notes' || !e.newValue) return;
+    if (!['qn.notes', 'qn.tabs'].includes(e.key) || !e.newValue) return;
     try {
-      state.notes = merge(state.notes, normList(JSON.parse(e.newValue)));
+      if (e.key === 'qn.tabs') state.tabs = merge(state.tabs, normTabs(JSON.parse(e.newValue)));
+      else state.notes = merge(state.notes, normList(JSON.parse(e.newValue)));
       afterRemoteChange();
     } catch { /* ignore */ }
   });
@@ -1356,6 +1653,7 @@
   document.getElementById('version').textContent = 'v' + (window.APP_VERSION ?? '?');
 
   purgeTrash();
+  renderTabs();
   renderGrid();
   renderAuth();
   // Add shared links after the first sync, so they go into the latest copy of "To do"
