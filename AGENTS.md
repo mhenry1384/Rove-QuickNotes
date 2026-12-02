@@ -1,6 +1,5 @@
-# Agent instructions
+# Rove QuickNotes
 
-## Git
-- Never create a feature branch unless told to. Do all work directly on `main`.
-- Increment `APP_VERSION` in `version.js` on every push. The version is shown next to the app name so the user can confirm they are running the latest build.
-- After making any requested change, commit and push it right away without asking. The user can only test changes once they are pushed.
+Read and follow the shared rules in [../../dotfiles/AGENTS.md](../../dotfiles/AGENTS.md) first (git, builds, version numbers, Android and web-app conventions). This file only has what is specific to this project.
+
+- The version is `APP_VERSION` in `version.js`, shown next to the app name.
