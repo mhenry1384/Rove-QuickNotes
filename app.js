@@ -492,56 +492,90 @@
     renderGrid();
   }
 
+  let tabEditing = null; // id of the tab whose name is being typed
   function renderTabs() {
     const active = curTab();
-    els.tabList.replaceChildren(...liveTabs().map((t) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'tab';
-      b.setAttribute('role', 'tab');
-      b.dataset.tab = t.id;
-      b.dataset.tabColor = t.color;
-      b.setAttribute('aria-selected', String(t.id === active.id));
-      b.textContent = t.name;
-      if (t.id === active.id) b.title = 'Click to rename or delete this tab';
-      return b;
-    }));
+    if (!tabEditing) {
+      els.tabList.replaceChildren(...liveTabs().map((t) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tab';
+        b.setAttribute('role', 'tab');
+        b.dataset.tab = t.id;
+        b.dataset.tabColor = t.color;
+        b.setAttribute('aria-selected', String(t.id === active.id));
+        b.textContent = t.name;
+        if (t.id === active.id) b.title = 'Click to rename or delete this tab';
+        return b;
+      }));
+    }
     els.search.placeholder = `Search ${active.name}…`;
     els.search.setAttribute('aria-label', `Search ${active.name}`);
   }
 
+  // Turns a tab into a text box for typing its name, with the whole name selected.
+  function editTabName(id) {
+    if (!canEdit()) return;
+    const b = els.tabList.querySelector(`.tab[data-tab="${CSS.escape(id)}"]`);
+    if (!b) return;
+    const old = b.textContent;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'tab tab-input';
+    input.dataset.tabColor = b.dataset.tabColor;
+    input.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-label', 'Tab name');
+    input.maxLength = 60;
+    input.value = old;
+    const fit = () => { input.size = Math.max(4, input.value.length + 1); };
+    fit();
+    input.addEventListener('input', fit);
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      tabEditing = null;
+      const name = input.value.trim();
+      if (save && name && name !== old) {
+        const t = storedTab(id);
+        t.name = name;
+        touch(t);
+      }
+      renderTabs();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener('blur', () => finish(true));
+    tabEditing = id;
+    b.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
   function addTab() {
     if (!canEdit()) return;
-    const name = prompt('Name for the new tab:', '');
-    if (name == null) return;
+    if (tabEditing) document.activeElement?.blur();
     if (!state.tabs.some((t) => !t.deleted)) touch(storedTab(HOME.id)); // keep Home once there are two tabs
     const used = new Set(liveTabs().map((t) => t.color));
     const color = TAB_COLORS.find((c) => !used.has(c)) || TAB_COLORS[liveTabs().length % TAB_COLORS.length];
-    const t = { id: uid(), name: name.trim() || 'New tab', color, created: Date.now(), updated: 0 };
+    const t = { id: uid(), name: 'New tab', color, created: Date.now(), updated: 0 };
     state.tabs.push(t);
     touch(t);
     switchTab(t.id);
+    els.tabList.lastElementChild?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    editTabName(t.id);
   }
 
-  function renameTab(id) {
-    if (!canEdit()) return;
-    const old = liveTabs().find((t) => t.id === id);
-    const name = prompt('Rename tab:', old?.name || '');
-    if (name == null || !name.trim() || name.trim() === old?.name) return;
-    const t = storedTab(id);
-    t.name = name.trim();
-    touch(t);
-    renderTabs();
-  }
-
+  // Only an empty tab can be deleted, and never the last one, so no need to ask.
   function deleteTab(id) {
     if (!canEdit()) return;
     const t = liveTabs().find((x) => x.id === id);
-    if (!t) return;
-    if (liveTabs().length < 2) { toast("You can't delete the only tab"); return; }
+    if (!t || liveTabs().length < 2) return;
     const count = notesIn(id).length;
     if (count) { toast(`Move or delete the ${count} note${count === 1 ? '' : 's'} in “${t.name}” first`); return; }
-    if (!confirm(`Delete the tab “${t.name}”?`)) return;
     const st = storedTab(id);
     st.deleted = true;
     touch(st);
@@ -550,13 +584,20 @@
 
   els.tabList.addEventListener('click', (e) => {
     const b = e.target.closest('.tab');
-    if (!b) return;
+    if (!b || b.classList.contains('tab-input')) return;
     if (b.dataset.tab !== curTab().id) { switchTab(b.dataset.tab); return; }
     if (!loggedIn()) return;
-    openMenu(b, [
-      { label: 'Rename', fn: () => renameTab(b.dataset.tab) },
-      { label: 'Delete tab', fn: () => deleteTab(b.dataset.tab) },
-    ]);
+    const id = b.dataset.tab;
+    const entries = [{ label: 'Rename', fn: () => editTabName(id) }];
+    if (liveTabs().length > 1) entries.push({ label: 'Delete tab', fn: () => deleteTab(id) });
+    openMenu(b, entries);
+  });
+  // Double-click a tab to rename it straight away.
+  els.tabList.addEventListener('dblclick', (e) => {
+    const b = e.target.closest('.tab');
+    if (!b || b.classList.contains('tab-input') || !loggedIn()) return;
+    closeMenu();
+    editTabName(b.dataset.tab);
   });
   els.tabAdd.addEventListener('click', addTab);
 
