@@ -954,6 +954,14 @@
     return group[group.indexOf(item) - 1] || null;
   }
 
+  // The last unchecked item, if it is blank: a new item at the bottom would just
+  // be a second empty row, so we reuse this one instead.
+  function blankBottom(n) {
+    const open = n.items.filter((i) => !i.done);
+    const last = open[open.length - 1];
+    return last && !last.text.trim() ? last : null;
+  }
+
   els.items.addEventListener('change', (e) => {
     if (e.target.type !== 'checkbox') return;
     const c = itemCtx(e.target);
@@ -972,6 +980,10 @@
     // Some phone keyboards insert a newline instead of sending an Enter keydown.
     if (e.target.value.includes('\n')) {
       const [first, ...rest] = e.target.value.split('\n');
+      if (!c.item.done && blankBottom(c.n) === c.item && !first.trim() && rest.every((t) => !t.trim())) {
+        e.target.value = c.item.text;
+        return;
+      }
       c.item.text = first;
       const added = rest.map((t) => ({ id: uid(), text: t, done: false }));
       c.n.items.splice(c.idx + 1, 0, ...added);
@@ -991,6 +1003,7 @@
     const ta = e.target;
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (!c.item.done && blankBottom(c.n) === c.item) return;
       const pos = ta.selectionStart;
       const after = ta.value.slice(ta.selectionEnd);
       c.item.text = ta.value.slice(0, pos);
@@ -1068,6 +1081,11 @@
       renderItems();
     } else if (e.target.closest('.add-item')) {
       const n = cur();
+      const blank = blankBottom(n);
+      if (blank) {
+        els.items.querySelector(`.item-row[data-id="${CSS.escape(blank.id)}"] textarea`)?.focus();
+        return;
+      }
       const ni = { id: uid(), text: '', done: false };
       // Put it after the last unchecked item so it shows at the end of the open list.
       let at = -1;
